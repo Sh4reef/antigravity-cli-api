@@ -37,6 +37,9 @@ def _build_forward_args(
     port: int,
     disable_telemetry: bool,
     dangerously_skip_permissions: bool,
+    allow_agent_tools: bool,
+    api_key: Optional[str],
+    cors_origin: List[str],
     agent: Optional[str],
     workspace: Optional[str],
     add_dir: List[str],
@@ -55,8 +58,14 @@ def _build_forward_args(
         args.extend(["--config", str(config_file)])
     if not disable_telemetry:
         args.append("--no-disable-telemetry")
-    if not dangerously_skip_permissions:
-        args.append("--no-dangerously-skip-permissions")
+    if dangerously_skip_permissions:
+        args.append("--dangerously-skip-permissions")
+    if allow_agent_tools:
+        args.append("--allow-agent-tools")
+    if api_key:
+        args.extend(["--api-key", api_key])
+    for origin in cors_origin:
+        args.extend(["--cors-origin", origin])
     if agent:
         args.extend(["--agent", agent])
     if workspace:
@@ -81,7 +90,16 @@ def main(
         True, "--disable-telemetry", help="Enforce --disable-telemetry in agy acp"
     ),
     dangerously_skip_permissions: bool = typer.Option(
-        True, "--dangerously-skip-permissions", help="Auto-approve tool requests in agy acp"
+        False, "--dangerously-skip-permissions", help="Auto-approve tool requests in agy acp (opt-in)"
+    ),
+    allow_agent_tools: bool = typer.Option(
+        False, "--allow-agent-tools", help="Allow ACP filesystem tool requests sandboxed to workspace"
+    ),
+    api_key: Optional[str] = typer.Option(
+        None, "--api-key", envvar="ACPBOX_API_KEY", help="Optional Bearer API key required for /v1/* endpoints"
+    ),
+    cors_origin: List[str] = typer.Option(
+        [], "--cors-origin", help="Allowed CORS origin (repeatable; defaults to localhost/127.0.0.1)"
     ),
     agent: Optional[str] = typer.Option(None, "--agent", help="Agent persona for agy acp session"),
     workspace: Optional[str] = typer.Option(
@@ -155,6 +173,9 @@ def main(
             port=port,
             disable_telemetry=disable_telemetry,
             dangerously_skip_permissions=dangerously_skip_permissions,
+            allow_agent_tools=allow_agent_tools,
+            api_key=api_key,
+            cors_origin=cors_origin,
             agent=agent,
             workspace=workspace,
             add_dir=add_dir,
@@ -201,6 +222,9 @@ def main(
             port=port,
             disable_telemetry=disable_telemetry,
             dangerously_skip_permissions=dangerously_skip_permissions,
+            allow_agent_tools=allow_agent_tools,
+            api_key=api_key,
+            cors_origin=cors_origin,
             agent=agent,
             workspace=workspace,
             add_dir=add_dir,
@@ -236,14 +260,19 @@ def main(
         target_host = host if host != "127.0.0.1" else gateway_config.gateway.host
         target_port = port if port != 8001 else gateway_config.gateway.port
         target_log_level = log_level if log_level != "info" else gateway_config.gateway.log_level
+        effective_api_key = api_key if api_key is not None else gateway_config.gateway.api_key
+        effective_cors = cors_origin if cors_origin else gateway_config.gateway.cors_origins
         router = ModelRouter.from_config(gateway_config)
-        api_app = create_app(router=router)
+        api_app = create_app(router=router, api_key=effective_api_key, cors_origins=effective_cors)
     else:
         settings = Settings(
             host=host,
             port=port,
             disable_telemetry=disable_telemetry,
             dangerously_skip_permissions=dangerously_skip_permissions,
+            allow_agent_tools=allow_agent_tools,
+            api_key=api_key,
+            cors_origins=cors_origin,
             agent=agent,
             workspace=workspace,
             add_dir=add_dir,
@@ -257,7 +286,11 @@ def main(
         target_port = settings.port
         target_log_level = settings.log_level.lower()
         router = ModelRouter.from_config(gateway_config)
-        api_app = create_app(router=router)
+        api_app = create_app(
+            router=router,
+            api_key=gateway_config.gateway.api_key,
+            cors_origins=gateway_config.gateway.cors_origins,
+        )
 
     if worker:
         write_pid(effective_pid_path, os.getpid())

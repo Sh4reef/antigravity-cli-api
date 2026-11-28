@@ -22,7 +22,16 @@ class Settings(BaseSettings):
     port: int = Field(default=8001, description="Port to bind HTTP gateway")
     disable_telemetry: bool = Field(default=True, description="Enforce --disable-telemetry in agy acp")
     dangerously_skip_permissions: bool = Field(
-        default=True, description="Auto-approve tool permissions in agy acp"
+        default=False, description="Auto-approve tool permissions in agy acp (opt-in)"
+    )
+    allow_agent_tools: bool = Field(
+        default=False, description="Allow agy acp filesystem tool requests sandboxed to workspace"
+    )
+    api_key: Optional[str] = Field(
+        default=None, description="Optional Bearer API key required for /v1/* endpoints"
+    )
+    cors_origins: List[str] = Field(
+        default_factory=list, description="Explicit allowed CORS origins (defaults to localhost/127.0.0.1)"
     )
     agent: Optional[str] = Field(default=None, description="Default agent persona for agy acp")
     workspace: Optional[str] = Field(default=None, description="Primary workspace root directory for agy acp")
@@ -45,7 +54,10 @@ class ACPProviderConfig(BaseModel):
     env: Dict[str, str] = Field(default_factory=dict, description="Custom environment variables for this process")
     disable_telemetry: bool = Field(default=True, description="Enforce --disable-telemetry if supported")
     dangerously_skip_permissions: bool = Field(
-        default=True, description="Enforce --dangerously-skip-permissions if supported"
+        default=False, description="Enforce --dangerously-skip-permissions if supported (opt-in)"
+    )
+    allow_agent_tools: bool = Field(
+        default=False, description="Allow ACP filesystem tool requests sandboxed to cwd/add_dir"
     )
     agent: Optional[str] = Field(default=None, description="Agent persona name for agy acp")
     add_dir: List[str] = Field(default_factory=list, description="Additional directories for agy acp")
@@ -73,6 +85,10 @@ class GatewaySettings(BaseModel):
     port: int = Field(default=8001, description="Gateway port")
     default_provider: str = Field(default="agy", description="Default provider ID for un-prefixed models")
     log_level: str = Field(default="info", description="Logging level")
+    api_key: Optional[str] = Field(default=None, description="Optional Bearer API key required for /v1/* endpoints")
+    cors_origins: List[str] = Field(
+        default_factory=list, description="Explicit allowed CORS origins (defaults to localhost/127.0.0.1)"
+    )
 
 
 class GatewayConfig(BaseModel):
@@ -161,6 +177,7 @@ def load_config(
         cwd=s.workspace,
         disable_telemetry=s.disable_telemetry,
         dangerously_skip_permissions=s.dangerously_skip_permissions,
+        allow_agent_tools=s.allow_agent_tools,
         agent=s.agent,
         add_dir=s.add_dir,
         models=[
@@ -179,6 +196,8 @@ def load_config(
             port=s.port,
             default_provider="agy",
             log_level=s.log_level.lower(),
+            api_key=s.api_key,
+            cors_origins=s.cors_origins,
         ),
         acp_providers=[default_acp],
         openai_providers=[],

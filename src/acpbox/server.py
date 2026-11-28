@@ -1,13 +1,16 @@
 """FastAPI HTTP Server exposing OpenAI-compatible endpoints backed by ModelRouter."""
 
 import json
+import secrets
+import time
+import uuid
 from contextlib import asynccontextmanager
 from typing import Any, AsyncGenerator, Dict, List, Optional
-from fastapi import FastAPI, HTTPException
+from fastapi import Depends, FastAPI, Header, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 
-from acpbox.backend import AgyACPBackend
+from acpbox.backend import ACPBackendError, AgyACPBackend
 from acpbox.config import GatewayConfig, load_config
 from acpbox.models import (
     ChatCompletionChoice,
@@ -79,21 +82,25 @@ class _LegacyBackendAdapter:
             choices=[ChatCompletionChunkChoice(index=0, delta=DeltaMessage(role="assistant"))],
         )
 
-        async for text, thought, usage in self.backend.stream_turn(full_prompt, model=target_model):
-            if thought:
-                yield ChatCompletionChunk(
-                    id=req_id,
-                    created=created_ts,
-                    model=request.model,
-                    choices=[ChatCompletionChunkChoice(index=0, delta=DeltaMessage(reasoning_content=thought))],
-                )
-            if text:
-                yield ChatCompletionChunk(
-                    id=req_id,
-                    created=created_ts,
-                    model=request.model,
-                    choices=[ChatCompletionChunkChoice(index=0, delta=DeltaMessage(content=text))],
-                )
+        stream = self.backend.stream_turn(full_prompt, model=target_model)
+        try:
+            async for text, thought, usage in stream:
+                if thought:
+                    yield ChatCompletionChunk(
+                        id=req_id,
+                        created=created_ts,
+                        model=request.model,
+                        choices=[ChatCompletionChunkChoice(index=0, delta=DeltaMessage(reasoning_content=thought))],
+                    )
+                if text:
+                    yield ChatCompletionChunk(
+                        id=req_id,
+                        created=created_ts,
+                        model=request.model,
+                        choices=[ChatCompletionChunkChoice(index=0, delta=DeltaMessage(content=text))],
+                    )
+        finally:
+            await stream.aclose()
 
         yield ChatCompletionChunk(
             id=req_id,
@@ -105,7 +112,6 @@ class _LegacyBackendAdapter:
     async def complete_chat(
         self, request: ChatCompletionRequest, upstream_model: Optional[str] = None
     ) -> ChatCompletionResponse:
-        import time, uuid
         req_id = f"chatcmpl-{uuid.uuid4().hex[:12]}"
         created_ts = int(time.time())
         full_prompt = self._format_messages_to_prompt(request)
@@ -114,11 +120,15 @@ class _LegacyBackendAdapter:
         accumulated_text = []
         final_usage = {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
 
-        async for text, thought, usage in self.backend.stream_turn(full_prompt, model=target_model):
-            if text:
-                accumulated_text.append(text)
-            if usage:
-                final_usage = usage
+        stream = self.backend.stream_turn(full_prompt, model=target_model)
+        try:
+            async for text, thought, usage in stream:
+                if text:
+                    accumulated_text.append(text)
+                if usage:
+                    final_usage = usage
+        finally:
+            await stream.aclose()
 
         return ChatCompletionResponse(
             id=req_id,
@@ -152,6 +162,8 @@ def create_app(
     backend: Optional[AgyACPBackend] = None,
     router: Optional[ModelRouter] = None,
     config: Optional[GatewayConfig] = None,
+    api_key: Optional[str] = None,
+    cors_origins: Optional[List[str]] = None,
 ) -> FastAPI:
     if router is not None:
         app_router = router
@@ -163,6 +175,11 @@ def create_app(
     else:
         default_cfg = load_config()
         app_router = ModelRouter.from_config(default_cfg)
+
+    effective_api_key = api_key if api_key is not None else (config.gateway.api_key if config else None)
+    effective_cors_origins = (
+        cors_origins if cors_origins is not None else (config.gateway.cors_origins if config else None)
+    )
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -180,14 +197,32 @@ def create_app(
         lifespan=lifespan,
     )
 
-    # Enable CORS for browser-based web UIs
-    app.add_middleware(
-        CORSMiddleware,
-        allow_origins=["*"],
-        allow_credentials=True,
-        allow_methods=["*"],
-        allow_headers=["*"],
-    )
+    # Restrict CORS to localhost by default unless explicit origins are configured
+    if effective_cors_origins:
+        app.add_middleware(
+            CORSMiddleware,
+            allow_origins=effective_cors_origins,
+            allow_credentials="*" not in effective_cors_origins,
+            allow_methods=["*"],
+            allow_headers=["*"],
+        )
+    else:
+        app.add_middleware(
+            CORSMiddleware,
+            allow_origin_regex=r"^https?://(localhost|127\.0\.0\.1)(:\d+)?$",
+            allow_credentials=False,
+            allow_methods=["*"],
+            allow_headers=["*"],
+        )
+
+    async def verify_api_key(authorization: Optional[str] = Header(default=None)) -> None:
+        if not effective_api_key:
+            return
+        if not authorization or not authorization.startswith("Bearer "):
+            raise HTTPException(status_code=401, detail="Invalid or missing API key")
+        token = authorization[len("Bearer "):].strip()
+        if not secrets.compare_digest(token, effective_api_key):
+            raise HTTPException(status_code=401, detail="Invalid or missing API key")
 
     @app.get("/health")
     async def health():
@@ -204,26 +239,54 @@ def create_app(
             **health_info,
         }
 
-    @app.get("/v1/models", response_model=ModelListResponse)
-    @app.get("/models", response_model=ModelListResponse)
+    @app.get("/v1/models", response_model=ModelListResponse, dependencies=[Depends(verify_api_key)])
+    @app.get("/models", response_model=ModelListResponse, dependencies=[Depends(verify_api_key)])
     async def list_models():
         models = await app_router.list_models()
         return ModelListResponse(data=models)
 
-    @app.post("/v1/chat/completions")
-    async def chat_completions(request: ChatCompletionRequest):
+    @app.post("/v1/chat/completions", dependencies=[Depends(verify_api_key)])
+    async def chat_completions(request: ChatCompletionRequest, raw_request: Request):
         provider, upstream_model = app_router.resolve(request.model)
 
         # 1. Streaming response
         if request.stream:
             async def event_generator() -> AsyncGenerator[str, None]:
-                async for chunk in provider.stream_chat(request, upstream_model=upstream_model):
-                    yield f"data: {chunk.model_dump_json()}\n\n"
+                stream = provider.stream_chat(request, upstream_model=upstream_model)
+                try:
+                    async for chunk in stream:
+                        if await raw_request.is_disconnected():
+                            return
+                        yield f"data: {chunk.model_dump_json()}\n\n"
+                except (ACPBackendError, RuntimeError) as exc:
+                    err_chunk = ChatCompletionChunk(
+                        id=f"chatcmpl-{uuid.uuid4().hex[:12]}",
+                        created=int(time.time()),
+                        model=request.model,
+                        choices=[
+                            ChatCompletionChunkChoice(
+                                index=0,
+                                delta=DeltaMessage(content=f"\n[Error: {exc}]"),
+                                finish_reason="error",
+                            )
+                        ],
+                    )
+                    yield f"data: {err_chunk.model_dump_json()}\n\n"
+                    yield "data: [DONE]\n\n"
+                    return
+                finally:
+                    await stream.aclose()
                 yield "data: [DONE]\n\n"
 
             return StreamingResponse(event_generator(), media_type="text/event-stream")
 
         # 2. Non-streaming response
-        return await provider.complete_chat(request, upstream_model=upstream_model)
+        try:
+            return await provider.complete_chat(request, upstream_model=upstream_model)
+        except (ACPBackendError, RuntimeError) as exc:
+            raise HTTPException(
+                status_code=502,
+                detail={"error": {"message": str(exc), "type": "acp_error"}},
+            )
 
     return app

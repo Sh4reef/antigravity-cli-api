@@ -52,3 +52,26 @@ async def test_live_agy_acp_set_model(tmp_path):
             assert backend.current_model == target_model
     finally:
         await backend.stop()
+
+
+@pytest.mark.asyncio
+async def test_live_agy_acp_multiple_sessions(tmp_path):
+    """Verifies that AgyACPBackend can create multiple isolated sessions on one live agy acp process."""
+    if not shutil.which("agy"):
+        pytest.skip("'agy' command is not available in PATH")
+
+    backend = AgyACPBackend(
+        cwd=str(tmp_path),
+        disable_telemetry=True,
+        dangerously_skip_permissions=False,
+        allow_agent_tools=False,
+    )
+
+    try:
+        await backend.start()
+        sess1, _ = await backend._create_session()
+        sess2, _ = await backend._create_session()
+        assert sess1 and sess2
+        assert sess1 != sess2
+    finally:
+        await backend.stop()

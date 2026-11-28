@@ -14,6 +14,9 @@ def test_cli_help():
     assert "--port" in res.stdout
     assert "--disable-telemetry" in res.stdout
     assert "--dangerously-skip-permissions" in res.stdout
+    assert "--allow-agent-tools" in res.stdout
+    assert "--api-key" in res.stdout
+    assert "--cors-origin" in res.stdout
     assert "--agent" in res.stdout
     assert "--workspace" in res.stdout
     assert "--add-dir" in res.stdout
