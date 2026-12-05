@@ -11,9 +11,7 @@ acp_providers:
     disable_telemetry: true
     dangerously_skip_permissions: true
     models:
-      - "gemini-3.8-flash-high"
-      - "gemini-3.8-flash-medium"
-      - "claude-sonnet-4-6"
+      - "gemini-4-hydrogen-high"
 
   - id: "opencode"
     command: ["opencode", "acp"]
@@ -46,7 +44,7 @@ virtual_models:
     upstream_model: "glm-5.3-flash"
   "agy-high":
     provider: "agy"
-    upstream_model: "gemini-3.8-flash-high"
+    upstream_model: "gemini-4-hydrogen-high"
   "opencode-default":
     provider: "opencode"
     upstream_model: "default"
