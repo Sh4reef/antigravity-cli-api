@@ -11,7 +11,12 @@ def test_default_config_fallback():
     assert cfg.gateway.default_provider == "agy"
     assert len(cfg.acp_providers) == 1
     assert cfg.acp_providers[0].id == "agy"
+    assert cfg.acp_providers[0].process_mode == "per_request"
+    assert cfg.acp_providers[0].max_concurrency == 4
+    assert cfg.acp_providers[0].allow_agent_tools is False
+    assert cfg.acp_providers[0].include_default_customizations is False
     assert "--disable-telemetry" in cfg.acp_providers[0].command
+    assert "--dangerously-skip-permissions" not in cfg.acp_providers[0].command
     assert len(cfg.openai_providers) == 0
     assert len(cfg.virtual_models) == 0
 
@@ -120,3 +125,43 @@ def test_load_config_auto_discover(monkeypatch, tmp_path):
     cfg = load_config(auto_discover=True)
     assert cfg.gateway.port == 8088
     assert cfg.acp_providers[0].id == "custom-acp"
+
+
+def test_load_yaml_acp_lifecycle_and_lockdown_fields(tmp_path):
+    """Verify YAML loading parses process_mode, max_concurrency, allow_agent_tools, and include_default_customizations."""
+    yaml_content = """
+acp_providers:
+  - id: "agy"
+    command: ["agy", "acp", "--stdio"]
+    process_mode: "per_request"
+    max_concurrency: 6
+    allow_agent_tools: false
+    include_default_customizations: false
+    disable_telemetry: true
+    dangerously_skip_permissions: false
+    models: ["gemini-4-hydrogen-high"]
+  - id: "legacy"
+    command: ["agy", "acp", "--stdio"]
+    process_mode: "persistent"
+    max_concurrency: 2
+    allow_agent_tools: true
+    include_default_customizations: true
+    dangerously_skip_permissions: true
+"""
+    cfg_file = tmp_path / "acp_modes.yaml"
+    cfg_file.write_text(yaml_content, encoding="utf-8")
+
+    cfg = load_config(str(cfg_file))
+    agy_cfg = cfg.acp_providers[0]
+    assert agy_cfg.process_mode == "per_request"
+    assert agy_cfg.max_concurrency == 6
+    assert agy_cfg.allow_agent_tools is False
+    assert agy_cfg.include_default_customizations is False
+    assert agy_cfg.dangerously_skip_permissions is False
+
+    legacy_cfg = cfg.acp_providers[1]
+    assert legacy_cfg.process_mode == "persistent"
+    assert legacy_cfg.max_concurrency == 2
+    assert legacy_cfg.allow_agent_tools is True
+    assert legacy_cfg.include_default_customizations is True
+    assert legacy_cfg.dangerously_skip_permissions is True

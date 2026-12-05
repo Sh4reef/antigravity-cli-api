@@ -15,6 +15,7 @@ async def test_live_agy_acp(tmp_path):
     cfg = ACPProviderConfig(
         id="agy",
         command=["agy", "acp", "--stdio", "--disable-telemetry", "--dangerously-skip-permissions"],
+        process_mode="persistent",
         cwd=str(tmp_path),
     )
     provider = GenericACPProvider(cfg)
@@ -45,6 +46,7 @@ async def test_live_opencode_acp(tmp_path):
     cfg = ACPProviderConfig(
         id="opencode",
         command=["opencode", "acp"],
+        process_mode="persistent",
         cwd=str(tmp_path),
     )
     provider = GenericACPProvider(cfg)

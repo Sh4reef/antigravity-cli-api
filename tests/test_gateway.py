@@ -178,3 +178,96 @@ async def test_backend_ensure_model_switches_when_different():
     assert sent_requests[0]["params"]["modelId"] == "gemini-3.8-flash-medium"
     assert sent_requests[0]["params"]["sessionId"] == "test-session-123"
     assert backend.current_model == "gemini-3.8-flash-medium"
+
+
+@pytest.mark.asyncio
+async def test_gateway_hermes_multiturn_tool_calling_and_per_request_health(tmp_path):
+    """Verify /v1/chat/completions accepts Hermes multi-turn tool payloads and /health reports idle per_request state."""
+    import sys
+    from acpbox.config import ACPProviderConfig
+    from acpbox.providers.acp import GenericACPProvider
+    from acpbox.router import ModelRouter
+
+    cfg = ACPProviderConfig(
+        id="agy",
+        command=[sys.executable, "-V"],
+        cwd=str(tmp_path),
+        process_mode="per_request",
+        models=["gemini-4-hydrogen-high"],
+    )
+    provider = GenericACPProvider(cfg)
+
+    seen_prompts = []
+
+    async def mock_stream_turn(prompt, model=None):
+        seen_prompts.append(prompt)
+        if "Tool Result" in prompt:
+            yield ("It is 22C in Tokyo.", None, None)
+        else:
+            yield ('<tool_call>{"name": "get_weather", "arguments": {"city": "Tokyo"}}</tool_call>', None, None)
+        yield (None, None, {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15})
+
+    provider.stream_turn = mock_stream_turn
+    router = ModelRouter(providers={"agy": provider}, default_provider_id="agy")
+    app = create_app(router=router)
+
+    tools = [
+        {
+            "type": "function",
+            "function": {
+                "name": "get_weather",
+                "parameters": {"type": "object", "properties": {"city": {"type": "string"}}},
+            },
+        }
+    ]
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+        # 1. /health reports running=True and session_id=None in per_request mode
+        health_res = await ac.get("/health")
+        assert health_res.status_code == 200
+        hdata = health_res.json()
+        assert hdata["running"] is True
+        assert hdata["session_id"] is None
+        assert hdata["providers"]["agy"]["status"] == "ready"
+
+        # 2. First turn returns tool_calls
+        r1 = await ac.post(
+            "/v1/chat/completions",
+            json={
+                "model": "gemini-4-hydrogen-high",
+                "tools": tools,
+                "tool_choice": "auto",
+                "messages": [{"role": "user", "content": "Weather in Tokyo?"}],
+                "stream": False,
+            },
+        )
+        assert r1.status_code == 200
+        d1 = r1.json()
+        assert d1["choices"][0]["finish_reason"] == "tool_calls"
+        tc = d1["choices"][0]["message"]["tool_calls"][0]
+        assert tc["function"]["name"] == "get_weather"
+
+        # 3. Second turn with content=None assistant tool_calls + role="tool" result
+        r2 = await ac.post(
+            "/v1/chat/completions",
+            json={
+                "model": "gemini-4-hydrogen-high",
+                "tools": tools,
+                "messages": [
+                    {"role": "user", "content": "Weather in Tokyo?"},
+                    {"role": "assistant", "content": None, "tool_calls": [tc]},
+                    {
+                        "role": "tool",
+                        "tool_call_id": tc["id"],
+                        "name": "get_weather",
+                        "content": '{"temp_c": 22}',
+                    },
+                ],
+                "stream": False,
+            },
+        )
+        assert r2.status_code == 200
+        d2 = r2.json()
+        assert d2["choices"][0]["finish_reason"] == "stop"
+        assert "22C" in d2["choices"][0]["message"]["content"]
+        assert "Tool Result" in seen_prompts[1]

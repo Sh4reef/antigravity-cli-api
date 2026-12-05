@@ -191,3 +191,108 @@ async def test_http_provider_health():
     assert st.healthy is True
     assert st.status == "reachable"
     assert "latency_ms" in st.details
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_http_provider_tool_calling_passthrough():
+    """Verify OpenAIHttpProvider forwards tools/tool_choice and preserves tool_calls."""
+    cfg = OpenAIProviderConfig(
+        id="wusrouter",
+        base_url="https://wusrouter.com/v1",
+        api_key="sk-test",
+    )
+    provider = OpenAIHttpProvider(cfg)
+
+    tools = [
+        {
+            "type": "function",
+            "function": {
+                "name": "get_weather",
+                "parameters": {"type": "object", "properties": {"city": {"type": "string"}}},
+            },
+        }
+    ]
+
+    route = respx.post("https://wusrouter.com/v1/chat/completions").mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "id": "chatcmpl-tool-1",
+                "object": "chat.completion",
+                "created": 1794365000,
+                "model": "gpt-4o",
+                "choices": [
+                    {
+                        "index": 0,
+                        "message": {
+                            "role": "assistant",
+                            "content": None,
+                            "tool_calls": [
+                                {
+                                    "id": "call_123",
+                                    "type": "function",
+                                    "function": {"name": "get_weather", "arguments": '{"city":"Tokyo"}'},
+                                }
+                            ],
+                        },
+                        "finish_reason": "tool_calls",
+                    }
+                ],
+                "usage": {"prompt_tokens": 12, "completion_tokens": 8, "total_tokens": 20},
+            },
+        )
+    )
+
+    req = ChatCompletionRequest(
+        model="gpt-4o",
+        tools=tools,
+        tool_choice="auto",
+        messages=[ChatMessageInput(role="user", content="Weather in Tokyo?")],
+        stream=False,
+    )
+
+    res = await provider.complete_chat(req)
+    sent_body = json.loads(route.calls[0].request.content.decode("utf-8"))
+    assert sent_body["tools"] == tools
+    assert sent_body["tool_choice"] == "auto"
+    assert res.choices[0].finish_reason == "tool_calls"
+    assert res.choices[0].message.content is None
+    assert res.choices[0].message.tool_calls[0]["id"] == "call_123"
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_http_provider_stream_tool_calls_passthrough():
+    """Verify OpenAIHttpProvider preserves delta.tool_calls and finish_reason='tool_calls' during SSE."""
+    cfg = OpenAIProviderConfig(
+        id="wusrouter",
+        base_url="https://wusrouter.com/v1",
+        api_key="sk-test",
+    )
+    provider = OpenAIHttpProvider(cfg)
+
+    sse_content = (
+        'data: {"id":"c1","created":100,"choices":[{"index":0,"delta":{"role":"assistant"}}]}\n\n'
+        'data: {"id":"c1","created":100,"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"get_weather","arguments":"{\\"city\\":\\"NYC\\"}"}}]}}]}\n\n'
+        'data: {"id":"c1","created":100,"choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}\n\n'
+        "data: [DONE]\n\n"
+    )
+    respx.post("https://wusrouter.com/v1/chat/completions").mock(
+        return_value=httpx.Response(
+            200,
+            headers={"Content-Type": "text/event-stream"},
+            content=sse_content.encode("utf-8"),
+        )
+    )
+
+    req = ChatCompletionRequest(
+        model="gpt-4o",
+        tools=[{"type": "function", "function": {"name": "get_weather", "parameters": {}}}],
+        messages=[ChatMessageInput(role="user", content="NYC weather")],
+        stream=True,
+    )
+    chunks = [c async for c in provider.stream_chat(req)]
+    assert len(chunks) == 3
+    assert chunks[1].choices[0].delta.tool_calls[0]["function"]["name"] == "get_weather"
+    assert chunks[2].choices[0].finish_reason == "tool_calls"

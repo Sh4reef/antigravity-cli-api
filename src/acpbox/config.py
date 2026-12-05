@@ -3,7 +3,7 @@
 import os
 import re
 import shutil
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Literal, Optional
 import yaml
 from pydantic import BaseModel, Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -50,6 +50,23 @@ class ACPProviderConfig(BaseModel):
     agent: Optional[str] = Field(default=None, description="Agent persona name for agy acp")
     add_dir: List[str] = Field(default_factory=list, description="Additional directories for agy acp")
     models: List[str] = Field(default_factory=list, description="Explicit models provided by this ACP agent")
+    process_mode: Literal["persistent", "per_request"] = Field(
+        default="per_request",
+        description="Spawn a fresh ACP subprocess per request or keep one persistent process.",
+    )
+    max_concurrency: int = Field(
+        default=4,
+        ge=1,
+        description="Maximum concurrent ACP subprocesses allowed in per_request mode.",
+    )
+    allow_agent_tools: bool = Field(
+        default=False,
+        description="Allow the ACP agent to invoke client fs/terminal tools or auto-approve permissions.",
+    )
+    include_default_customizations: bool = Field(
+        default=False,
+        description="Pass --include-default-customizations to agy acp.",
+    )
 
 
 class OpenAIProviderConfig(BaseModel):
@@ -148,8 +165,6 @@ def load_config(
     base_cmd = ["agy", "acp", "--stdio"]
     if s.disable_telemetry:
         base_cmd.append("--disable-telemetry")
-    if s.dangerously_skip_permissions:
-        base_cmd.append("--dangerously-skip-permissions")
     if s.agent:
         base_cmd.extend(["--agent", s.agent])
     for d in s.add_dir:

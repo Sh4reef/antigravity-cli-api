@@ -127,6 +127,10 @@ class OpenAIHttpProvider:
             payload["max_tokens"] = request.max_tokens
         if request.user is not None:
             payload["user"] = request.user
+        if request.tools is not None:
+            payload["tools"] = request.tools
+        if request.tool_choice is not None:
+            payload["tool_choice"] = request.tool_choice
         return payload
 
     async def complete_chat(
@@ -166,11 +170,16 @@ class OpenAIHttpProvider:
         raw_choices = data.get("choices", [])
         for rc in raw_choices:
             msg = rc.get("message", {})
-            content = msg.get("content") or ""
+            raw_content = msg.get("content")
+            tool_calls = msg.get("tool_calls")
             # Handle providers like logfare that return 'reasoning'
             reasoning = msg.get("reasoning") or msg.get("reasoning_content")
-            if reasoning and not content:
-                content = f"[Reasoning]\n{reasoning}"
+            if tool_calls:
+                content = raw_content
+            else:
+                content = raw_content or ""
+                if reasoning and not content:
+                    content = f"[Reasoning]\n{reasoning}"
 
             choices.append(
                 ChatCompletionChoice(
@@ -178,6 +187,7 @@ class OpenAIHttpProvider:
                     message=ChatMessageOutput(
                         role=msg.get("role", "assistant"),
                         content=content,
+                        tool_calls=tool_calls,
                     ),
                     finish_reason=rc.get("finish_reason", "stop") or "stop",
                 )
@@ -270,6 +280,7 @@ class OpenAIHttpProvider:
                     content = delta_obj.get("content")
                     # Normalize reasoning (e.g. logfare uses 'reasoning', deepseek uses 'reasoning_content')
                     reasoning = delta_obj.get("reasoning_content") or delta_obj.get("reasoning")
+                    tool_calls = delta_obj.get("tool_calls")
                     finish_reason = c.get("finish_reason")
 
                     choices.append(
@@ -279,6 +290,7 @@ class OpenAIHttpProvider:
                                 role=role,
                                 content=content,
                                 reasoning_content=reasoning,
+                                tool_calls=tool_calls,
                             ),
                             finish_reason=finish_reason,
                         )

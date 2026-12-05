@@ -8,8 +8,12 @@ gateway:
 acp_providers:
   - id: "agy"
     command: ["agy", "acp", "--stdio"]
+    process_mode: "per_request"
+    max_concurrency: 4
+    allow_agent_tools: false
+    include_default_customizations: false
     disable_telemetry: true
-    dangerously_skip_permissions: true
+    dangerously_skip_permissions: false
     models:
       - "gemini-4-hydrogen-high"
 
